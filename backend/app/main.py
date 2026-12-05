@@ -5,16 +5,31 @@
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.batch_feature import router as batch_router
 from app.dispatch_feature import router as feature_router
 from app.intake import router as intake_router
 from app.config import settings
 from app.routers import ROUTERS
 from app.store import store
 
-app = FastAPI(title="桥梁结构监测数据总线服务", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # 服务重启后自动续办：把上次未成功入队的批次投递意图幂等补齐。
+    try:
+        from app.batch_feature import reconcile_all
+
+        reconcile_all()
+    except Exception:  # 恢复逻辑绝不能阻断服务启动
+        pass
+    yield
+
+app = FastAPI(title="桥梁结构监测数据总线服务", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -39,6 +54,9 @@ def overview() -> dict[str, object]:
 # 资源路由含 /api/{module}，必须放在 health / overview 之后注册，
 # 否则固定路径会被动态路径抢先匹配。
 app.include_router(feature_router)
+# 批次确认/投递回执路由含 /api/batch-confirmations 等固定路径，
+# 必须在通用 /api/{module} 资源路由之前注册。
+app.include_router(batch_router)
 app.include_router(intake_router)
 for module in ROUTERS:
     app.include_router(module.router)
